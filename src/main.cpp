@@ -87,23 +87,25 @@ static uint32_t sw_period = 10000; // 1 Hz = 1 s period to transition to next co
 static uint32_t scope_period = 100; // scope acquire data every t = scope_period (100) * critical_task_period (100 µs) = 10 ms;
 
 /* CVB variables */
-static float32_t modules_capacitor_voltages_upper_arm[3] = {3.0,5.0,4.0}; // Upper arm modules capacitor voltages artificially generated, to be substituted by measured current when implementing MMC
-static uint8_t modules_indexes_upper_arm[3] = {0,1,2}; // Upper arm modules indexes to be sorted with the capacitor voltage vector
-static float32_t modules_capacitor_voltages_lower_arm[3] = {3.0,5.0,4.0}; // Lower arm modules capacitor voltages artificially generated, to be substituted by measured current when implementing MMC
-static uint8_t modules_indexes_lower_arm[3] = {0,1,2}; // Lower arm modules indexes to be sorted with the capacitor voltage vector
-static uint8_t total_number_of_modules_arm= 3;
+static float32_t modules_capacitor_voltages_upper_arm[4] = {3.0,5.0,4.0,6.0}; // Upper arm modules capacitor voltages artificially generated, to be substituted by measured current when implementing MMC
+static uint8_t modules_indexes_upper_arm[4] = {0,1,2,3}; // Upper arm modules indexes to be sorted with the capacitor voltage vector
+static float32_t modules_capacitor_voltages_lower_arm[4] = {3.0,5.0,4.0,6.0}; // Lower arm modules capacitor voltages artificially generated, to be substituted by measured current when implementing MMC
+static uint8_t modules_indexes_lower_arm[4] = {0,1,2,3}; // Lower arm modules indexes to be sorted with the capacitor voltage vector
+static uint8_t total_number_of_modules_arm= 4;
 static int8_t i_upper_arm= 1; // Upper arm current, to be substituted by measured current when implementing MMC
 static int8_t i_lower_arm= -1; // Lower arm current, to be substituted by measured current when implementing MMC
 
 /* Gate logic */
-uint8_t g_u[3] = {0,0,0}; // Gate signals to send to the upper modules
-uint8_t g_l[3] = {0,0,0}; // Gate signals to send to the lower modules
+uint8_t g_u[4] = {0,0,0}; // Gate signals to send to the upper modules
+uint8_t g_l[4] = {0,0,0}; // Gate signals to send to the lower modules
 static float32_t g_u_1;
 static float32_t g_u_2;
 static float32_t g_u_3;
+static float32_t g_u_4;
 static float32_t g_l_1;
 static float32_t g_l_2;
 static float32_t g_l_3;
+static float32_t g_l_4;
 
 
 /*--------------------------------------------------------------- */
@@ -162,9 +164,11 @@ void setup_routine()
     scope.connectChannel(g_u_1, "g_u_1");
     scope.connectChannel(g_u_2, "g_u_2");
     scope.connectChannel(g_u_3, "g_u_3");
+    scope.connectChannel(g_u_4, "g_u_4");
     scope.connectChannel(g_l_1, "g_l_1");
     scope.connectChannel(g_l_2, "g_l_2");
     scope.connectChannel(g_l_3, "g_l_3");
+    scope.connectChannel(g_l_4, "g_l_4");
     scope.set_trigger(&a_trigger);
     scope.set_delay(0.0F);
     scope.start();
@@ -249,9 +253,11 @@ void loop_application_task()
         printk("%u:", g_u_1);
         printk("%u:", g_u_2);
         printk("%u:", g_u_3);
+        printk("%u:", g_u_4);
         printk("%u:", g_l_1);
         printk("%u:", g_l_2);
         printk("%u:", g_l_3);
+        printk("%u", g_l_4);
         printk("\n");
     }
     task.suspendBackgroundMs(1000);
@@ -291,9 +297,11 @@ void sorting()
     g_u[0] = 0;
     g_u[1] = 0;
     g_u[2] = 0;
+    g_u[3] = 0;
     g_l[0] = 0;
     g_l[1] = 0;
     g_l[2] = 0;
+    g_l[3] = 0;
     
     for(uint8_t counter = 0; counter < total_number_of_modules_arm; counter++) // Choses the modules to connect according to sorted indexes
         {
@@ -368,10 +376,12 @@ void loop_critical_task()
         g_u_1 = (float)g_u[0];  // recuperate for scope acquisition
         g_u_2 = (float)g_u[1];  // recuperate for scope acquisition
         g_u_3 = (float)g_u[2];  // recuperate for scope acquisition
+        g_u_4 = (float)g_u[3];  // recuperate for scope acquisition
 
         g_l_1 = (float)g_l[0];  // recuperate for scope acquisition
         g_l_2 = (float)g_l[1];  // recuperate for scope acquisition
         g_l_3 = (float)g_l[2];  // recuperate for scope acquisition
+        g_l_4 = (float)g_l[3];  // recuperate for scope acquisition
         
         /* Scope data acquisition */
         if (scope_timer == scope_period)
