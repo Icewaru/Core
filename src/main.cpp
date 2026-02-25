@@ -37,6 +37,7 @@
 #include "CommunicationAPI.h"
 
 /*--------------OWNTECH Libraries----------------------------- */
+#include "filters.h"
 #include "trigo.h"
 #include "pid.h"
 #include "pr.h"
@@ -211,7 +212,8 @@ void loop_critical_task();
 
 /* --------------USER VARIABLES DECLARATIONS------------------- */
 
-
+/* Auto-detected module ID (uses dummy UIDs for now). */
+uint8_t module_ID = detect_module_id(); // The ID of the module, can be set to MMC_LEAD or any other SMx
 
 static uint8_t module_comand; // The command the followers needs to apply
 static uint8_t module_command_past;
@@ -507,7 +509,7 @@ static float meas_data;
 /* Scope variables */
 static bool enable_acq; // Sets trigger moment if true
 static const uint16_t NB_DATAS = 1028; // Number of data acquired
-static ScopeMimicry scope(NB_DATAS, 12); // Scope configuration with 5 channels
+static ScopeMimicry scope(NB_DATAS, 14); // Scope configuration with 5 channels
 static bool is_downloading; // Records data if true
 static uint32_t scope_timer = 0;
 static uint32_t scope_period = 1; // scope acquire data every t = scope_period * critical_task_period (100 µs) s;
@@ -517,6 +519,7 @@ static uint32_t scope_period = 1; // scope acquire data every t = scope_period *
 static uint8_t index_list[10] = {0,1,2,3,4,5,6,7,8,9}; // Upper arm modules indexes to be sorted with the capacitor voltage vector
 static float32_t number_of_connected_submodules_upper_arm;
 static float32_t number_of_connected_submodules_lower_arm;
+static float32_t number_of_connected_submodules_upper_arm_past = 0.0F;
 static float32_t modules_capacitor_voltages_upper_arm[total_number_of_modules_arm]; // Upper arm modules capacitor voltages artificially generated, to be substituted by measured current when implementing MMC
 static uint8_t modules_indexes_upper_arm[total_number_of_modules_arm]; // Upper arm modules indexes to be sorted with the capacitor voltage vector
 static float32_t modules_capacitor_voltages_lower_arm[total_number_of_modules_arm]; // Lower arm modules capacitor voltages artificially generated, to be substituted by measured current when implementing MMC
@@ -545,8 +548,10 @@ static float32_t Ts = control_task_period * 1e-6F;
 static float32_t modulation_signal_upper;
 static float32_t modulation_signal_lower;
 
-static  uint8_t module_ID; // The ID of the module, can be set to MMC_LEAD or any other SMx
+/* Current measurement filter */
 
+LowPassFirstOrderFilter i_low_filter(Ts, 180e-6F);
+static float32_t i_lowfilter_value;
 /* --------------SETUP FUNCTIONS------------------------------- */
 
 /* Function to control the LEDs in the low level */
@@ -702,11 +707,9 @@ void reception_function(void)
  */
 void setup_routine()
 {
-    /* Auto-detected module ID (uses dummy UIDs for now). */
-    module_ID = detect_module_id(); // The ID of the module, can be set to MMC_LEAD or any other SMx
+
     const uint32_t board_uid = read_board_uid();
     printk("Board UID: 0x%08" PRIX32 "\n", board_uid);
-    printk("Detected module ID: %u\n", module_ID);
     master = (module_ID == MMC_LEAD);
 
     config_led_LL(); // Configure the LED pin in Low Level
@@ -720,6 +723,10 @@ void setup_routine()
     task.createCritical(loop_critical_task, 100);
 
     shield.sensors.enableDefaultTwistSensors();
+
+    // shield.sensors.setConversionParametersLinear(I1_LOW,0.004634793,-9.873788182); //Calibration with different duty cycle values in Buck mode
+    // shield.sensors.setConversionParametersLinear(I1_LOW,0.004373188,-9.021091389); //Calibration with duty cycle = 1 by changing Vhigh in Buck mode
+    // shield.sensors.setConversionParametersLinear(I1_LOW,0.004533395,-9.733253698); //Calibration programmed as module with connected state
 
     shield.power.disconnectCapacitor(LEG1);
     shield.power.disconnectCapacitor(LEG2);
@@ -741,6 +748,7 @@ void setup_routine()
                                               /* Configure scope channels, what measurements do you want to acquire? */
     if (master == true)
     {
+        communication.sync.initMaster();
         scope.connectChannel(modulation_signal_upper, "m_u");
         scope.connectChannel(number_of_connected_submodules_upper_arm, "N_u");
         scope.connectChannel(g_u_1, "g_u_1");
@@ -753,12 +761,17 @@ void setup_routine()
         scope.connectChannel(MMC_capacitor_voltage[2], "v_c_3");
         scope.connectChannel(MMC_capacitor_voltage[3], "v_c_4");
         scope.connectChannel(MMC_capacitor_voltage[4], "v_c_5");
+        scope.connectChannel(MMC_arm_current[0], "i_u");
+        scope.connectChannel(i_lowfilter_value, "i_u_filtered");
         scope.set_trigger(&a_trigger);
         scope.set_delay(0.0F);
         scope.start();
 
         memcpy(modules_indexes_upper_arm, index_list, total_number_of_modules_arm);
         memcpy(modules_indexes_lower_arm, index_list, total_number_of_modules_arm);
+    }
+    else{
+        communication.sync.initSlave();
     }
 }
 
@@ -828,6 +841,57 @@ void loop_background_task()
 
     task.suspendBackgroundMs(2000);
 }
+/* Capacitor Voltage Balancing (CVB) algorithm implementation */
+void sorting_upper_arm()
+{
+    memcpy(modules_indexes_upper_arm, index_list, total_number_of_modules_arm);
+    
+    uint8_t counter_loops_sorting = 0;
+    while(counter_loops_sorting < total_number_of_modules_arm + 1){ // Sorts modules indexes according to capacitor voltage
+            for(uint8_t counter = 0; counter < total_number_of_modules_arm-1; counter++)
+            {
+                if(modules_capacitor_voltages_upper_arm[counter] > modules_capacitor_voltages_upper_arm[counter + 1])
+                {
+                    float32_t temp = modules_capacitor_voltages_upper_arm[counter];
+                    modules_capacitor_voltages_upper_arm[counter] = modules_capacitor_voltages_upper_arm[counter + 1];
+                    modules_capacitor_voltages_upper_arm[counter + 1] = temp;
+                    float32_t temp2 = modules_indexes_upper_arm[counter];
+                    modules_indexes_upper_arm[counter] = modules_indexes_upper_arm[counter + 1];
+                    modules_indexes_upper_arm[counter + 1] = temp2;
+                }
+            }
+
+            counter_loops_sorting++;
+        }
+    
+    for(uint8_t counter = 0; counter < total_number_of_modules_arm; counter++) // Choses the modules to connect according to sorted indexes
+        {
+            if(i_upper_arm>=0)
+            {
+                uint8_t index_smallest_voltage_capacitor_upper_arm = modules_indexes_upper_arm[counter];
+                if(counter < number_of_connected_submodules_upper_arm)
+                {
+                    g_u[index_smallest_voltage_capacitor_upper_arm] = 1;
+                }
+                else{
+                    g_u[index_smallest_voltage_capacitor_upper_arm] = 0;
+                }
+            }
+            if(i_upper_arm<0)
+            {
+                uint8_t higher_index = total_number_of_modules_arm-1-counter;
+                uint8_t index_highest_voltage_capacitor_upper_arm = modules_indexes_upper_arm[higher_index];
+                if(counter < number_of_connected_submodules_upper_arm)
+                {
+                    g_u[index_highest_voltage_capacitor_upper_arm] = 1;
+                }
+                else{
+                    g_u[index_highest_voltage_capacitor_upper_arm] = 0;
+                }
+            }   
+        }
+
+}
 
 /**
  * Uncomment lines in setup_routine() to use critical task.
@@ -859,20 +923,16 @@ void loop_critical_task()
             number_of_connected_submodules_upper_arm = round(total_number_of_modules_arm*modulation_signal_upper); // recuperate for scope
             number_of_connected_submodules_lower_arm = round(total_number_of_modules_arm*modulation_signal_lower); // recuperate for scope
 
-            /* Gate assignment with preference order M1 > M2 > M3 */
+            i_upper_arm = MMC_arm_current[0];
+            i_lowfilter_value = i_low_filter.calculateWithReturn(i_upper_arm); // filtered current value
+            i_upper_arm = i_lowfilter_value;
+            /* Gate assignment with CVB */
+            if (number_of_connected_submodules_upper_arm != number_of_connected_submodules_upper_arm_past){
+                
+                memcpy(modules_capacitor_voltages_upper_arm, MMC_capacitor_voltage, total_number_of_modules_arm * sizeof(float32_t));
 
-            for(uint8_t counter = 0; counter < total_number_of_modules_arm; counter++) // Choses the modules to connect according to chosen indexes
-            {
-                if(counter < number_of_connected_submodules_upper_arm)
-                {
-                    uint8_t index_smallest_voltage_capacitor_upper_arm = modules_indexes_upper_arm[counter];
-                    g_u[index_smallest_voltage_capacitor_upper_arm] = 1;
-                }
-                else{
-                    uint8_t index_smallest_voltage_capacitor_upper_arm = modules_indexes_upper_arm[counter];
-                    g_u[index_smallest_voltage_capacitor_upper_arm] = 0;
-                }
-
+                sorting_upper_arm(); // Executes the CVB algorithm, chosing which modules to connect
+                number_of_connected_submodules_upper_arm_past = number_of_connected_submodules_upper_arm;
             }
 
             dataTX_mmc.sm_insertion.raw = 0U;
@@ -891,10 +951,6 @@ void loop_critical_task()
             mmc_frame_set_current_raw(dataTX_mmc, mmc_encode_current(Arm_current));
             memcpy(buffer_tx, &dataTX_mmc, sizeof(dataTX_mmc));
 
-            // if(critical_task_timer >= off_time + off_time_delay)
-            // {
-            //     communication.rs485.startTransmission();
-            // }
             communication.rs485.startTransmission();
 
             g_u_1 = (float)g_u[0];  // recuperate for scope acquisition
